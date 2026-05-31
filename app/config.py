@@ -25,7 +25,7 @@ class Settings(BaseSettings):
         validation_alias="OPENROUTER_MODEL",
     )
     openrouter_max_tokens: int = Field(
-        default=8192,
+        default=2048,
         validation_alias="OPENROUTER_MAX_TOKENS",
     )
     openrouter_http_referer: str = Field(default="", validation_alias="OPENROUTER_HTTP_REFERER")
@@ -36,18 +36,9 @@ class Settings(BaseSettings):
     langchain_api_key: str | None = Field(default=None, validation_alias="LANGCHAIN_API_KEY")
     langchain_tracing_v2: bool = Field(default=False, validation_alias="LANGCHAIN_TRACING_V2")
 
-    google_credentials_path: str | None = Field(
-        default=None,
-        validation_alias="GOOGLE_CREDENTIALS_PATH",
-    )
-    google_document_id: str | None = Field(default=None, validation_alias="GOOGLE_DOCUMENT_ID")
-
-    github_token: str | None = Field(default=None, validation_alias="GITHUB_TOKEN")
-
     export_dir: Path = Field(default=Path("./exports"), validation_alias="EXPORT_DIR")
 
     def apply_tracing_env(self) -> None:
-        """Set process env for LangSmith when configured."""
         import os
 
         if self.langchain_api_key:

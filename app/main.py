@@ -1,93 +1,128 @@
-"""Application entrypoint: configure env, build graph, run workflow."""
+"""
+LinkedIn humor post generator (Indian tech audience).
+
+Run:
+  python -m venv .venv && .venv/bin/pip install -r requirements.txt
+  cp .env.example .env   # set OPENROUTER_API_KEY, optional TAVILY_API_KEY
+  .venv/bin/python -m app.main "AI agents in Indian startups"
+  .venv/bin/python -m app.main --verbose "your topic"
+
+Output: JSON on stdout and exports/posts.json
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
-import uuid
+import logging
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
+from deepagents import create_deep_agent
+from langchain_openrouter import ChatOpenRouter
 
-from app.agents.factory import DeepAgentFactory
 from app.config import Settings
-from app.graph.workflow import build_app_graph
-from app.state.state import AgentState
-from app.tools.registry import build_default_registry
-from app.utils.agent_trace import VerboseAgentCallbackHandler, _truncate as _truncate_state
-from app.utils.logging import configure_logging, get_logger, log_event
+from app.schemas.posts import PostsResult
+from app.tools.search import build_tavily_search
 
-_LOG = get_logger(__name__)
+SYSTEM_PROMPT = """You write LinkedIn posts for an Indian tech audience in Hinglish.
 
+Rules:
+- Humor/sarcasm only about AI hype, "we must add AI", influencers, tutorial overload, fake innovation.
+- Relatable India context (IT, managers, family, chai, traffic) — respectful, no slurs or politics.
+- Use tavily_search at most 2 times with short queries, then stop searching.
+- Output exactly 3 posts: hook, body, cta. Under 280 words per body.
+- No hashtag spam. One emoji max per post optional.
 
-def initial_state(topic: str, *, human_feedback: str = "") -> AgentState:
-    return {
-        "topic": topic,
-        "trend_summary": "",
-        "keywords": [],
-        "citations": [],
-        "research_findings": [],
-        "linkedin_posts": [],
-        "carousel_slides": [],
-        "review_score": 0.0,
-        "review_feedback": "",
-        "review_history": [],
-        "revision_count": 0,
-        "human_feedback": human_feedback,
-        "export_metadata": {},
-        "execution_traces": [],
-    }
+Return structured JSON matching the schema."""
 
 
-def _print_interrupt_help() -> None:
-    sys.stderr.write(
-        "Workflow paused before export (HITL). Resume with LangGraph "
-        "`Command(resume=...)` using the same thread_id and checkpointer.\n"
+def build_user_message(seed_topic: str) -> str:
+    return (
+        f"Seed topic: {seed_topic}\n\n"
+        "Optional: use tavily_search up to 2 times for fresh AI hype context, then write 3 distinct humorous posts."
     )
+
+
+def build_chat_model(settings: Settings) -> ChatOpenRouter:
+    kwargs: dict[str, Any] = {
+        "model": settings.openrouter_model,
+        "api_key": settings.openrouter_api_key,
+        "base_url": settings.openrouter_base_url,
+        "max_tokens": settings.openrouter_max_tokens,
+    }
+    if settings.openrouter_http_referer:
+        kwargs["app_url"] = settings.openrouter_http_referer
+    if settings.openrouter_app_name:
+        kwargs["app_title"] = settings.openrouter_app_name
+    return ChatOpenRouter(**kwargs)
+
+
+def run_agent(seed_topic: str, *, verbose: bool = False) -> PostsResult:
+    settings = Settings()
+    settings.apply_tracing_env()
+
+    tools: list[Any] = []
+    if settings.tavily_api_key:
+        tools.append(build_tavily_search(settings.tavily_api_key))
+    else:
+        logging.warning("TAVILY_API_KEY not set — running without web search")
+
+    agent = create_deep_agent(
+        model=build_chat_model(settings),
+        tools=tools,
+        system_prompt=SYSTEM_PROMPT,
+        response_format=PostsResult,
+        name="linkedin_humor_posts",
+        debug=True
+    )
+
+    if verbose:
+        logging.info("Invoking agent for topic: %s", seed_topic)
+        logging.info("User message:\n%s", build_user_message(seed_topic))
+
+    result: dict[str, Any] = agent.invoke(
+        {"messages": [{"role": "user", "content": build_user_message(seed_topic)}]}
+    )
+    raw = result.get("structured_response")
+    if raw is None:
+        raise RuntimeError("Agent finished without structured_response")
+    if isinstance(raw, PostsResult):
+        return raw
+    return PostsResult.model_validate(raw)
+
+
+def save_result(result: PostsResult, settings: Settings) -> Path:
+    settings.export_dir.mkdir(parents=True, exist_ok=True)
+    path = settings.export_dir / "posts.json"
+    path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+    return path
 
 
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
-    parser = argparse.ArgumentParser(description="LinkedIn deep-agent workflow")
-    parser.add_argument("topic", nargs="?", default="Recent developments in AI", help="Seed topic")
-    parser.add_argument("--human-feedback", default="", dest="human_feedback", help="Optional human notes")
-    parser.add_argument("--thread-id", default="", help="LangGraph thread id (default: random UUID)")
+    parser = argparse.ArgumentParser(description="Generate humorous LinkedIn posts (India / AI hype)")
+    parser.add_argument("topic", nargs="?", default="AI hype in Indian tech", help="Seed topic")
+    parser.add_argument("--verbose", action="store_true", help="Log prompts to stderr")
     args = parser.parse_args(argv)
 
-    configure_logging()
-    settings = Settings()
-    settings.apply_tracing_env()
-    registry = build_default_registry(settings)
-    agents = DeepAgentFactory(settings, registry)
-    graph = build_app_graph(agents, settings)
-
-    thread_id = args.thread_id or str(uuid.uuid4())
-    trace_handler = VerboseAgentCallbackHandler(_LOG)
-    config: dict[str, Any] = {
-        "callbacks": [trace_handler],
-        "configurable": {"thread_id": thread_id},
-    }
-
-    state = initial_state(args.topic, human_feedback=args.human_feedback)
-    log_event(_LOG, event="invoke_start", thread_id=thread_id, topic=args.topic)
-    log_event(
-        _LOG,
-        event="graph_input_state",
-        thread_id=thread_id,
-        state_preview=_truncate_state(json.dumps(state, default=str)),
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(levelname)s %(message)s",
     )
 
-    result = graph.invoke(state, config)
+    try:
+        result = run_agent(args.topic, verbose=args.verbose)
+    except Exception as exc:
+        logging.error("Run failed: %s", exc)
+        return 1
 
-    if result.get("__interrupt__"):
-        log_event(_LOG, event="hitl_interrupt", thread_id=thread_id, interrupt=repr(result["__interrupt__"]))
-        _print_interrupt_help()
-        print(json.dumps({k: v for k, v in result.items() if k != "messages"}, default=str, indent=2))
-        return 0
-
-    log_event(_LOG, event="invoke_complete", thread_id=thread_id, export=result.get("export_metadata"))
-    print(json.dumps(result, default=str, indent=2))
+    settings = Settings()
+    out_path = save_result(result, settings)
+    payload = result.model_dump()
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    logging.warning("Saved %s", out_path.resolve())
     return 0
 
 

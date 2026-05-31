@@ -1,35 +1,20 @@
-"""Pydantic models for LinkedIn writer output."""
+"""Structured output for the single-pass LinkedIn post generator."""
 
-from typing import Literal, Self
-
-from pydantic import BaseModel, Field, model_validator
-
-PostStyle = Literal["listicle", "contrarian", "story", "step_by_step", "future_prediction"]
-
-_EXPECTED_STYLES: frozenset[str] = frozenset(
-    {"listicle", "contrarian", "story", "step_by_step", "future_prediction"}
-)
+from pydantic import BaseModel, Field
 
 
-class LinkedInVariant(BaseModel):
-    style: PostStyle
+class LinkedInPost(BaseModel):
     hook: str
     body: str
     cta: str
 
 
-class WriterOutput(BaseModel):
-    """Exactly five LinkedIn variants as required by the spec."""
+class PostsResult(BaseModel):
+    """Three humorous variants for an Indian tech audience."""
 
-    variants: list[LinkedInVariant] = Field(
-        description="Five posts: listicle, contrarian, story, step-by-step, future prediction",
-        min_length=5,
-        max_length=5,
+    topic_summary: str = Field(description="One-line topic angle for the posts")
+    posts: list[LinkedInPost] = Field(
+        description="Exactly three LinkedIn post variants",
+        min_length=3,
+        max_length=3,
     )
-
-    @model_validator(mode="after")
-    def _styles_cover_requirements(self) -> Self:
-        styles = {v.style for v in self.variants}
-        if styles != _EXPECTED_STYLES:
-            raise ValueError(f"variants must cover exactly {_EXPECTED_STYLES}, got {styles}")
-        return self
