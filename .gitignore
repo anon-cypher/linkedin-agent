@@ -6,3 +6,5 @@ logs/
 *.csv
 .pytest_cache/
 .mypy_cache/
+private/*
+exports/*
